@@ -1,0 +1,1218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inside the Scent</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background: #111713; color: #edf3e9; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1480px; margin: auto; padding: clamp(18px,4vw,56px); }
+header p { color: #bcdf9d; font-size: .75rem; font-weight: 700; letter-spacing: .15em; margin: 0; }
+h1 { font-size: clamp(2rem,5vw,4rem); line-height: 1.1; letter-spacing: -.055em; margin: .15em 0 .5em; }
+.layout { display: grid; grid-template-columns: minmax(0,1fr) 310px; gap: 18px; }
+.viewport, aside { border: 1px solid #39463c; border-radius: 16px; overflow: hidden; position: relative; background: #1b251e; }
+.viewport { min-height: clamp(370px,70vh,820px); }
+#scene { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+#scene canvas { display: block; width: 100%; height: 100%; }
+.scale { position: absolute; left: 16px; bottom: 16px; background: #161f19; padding: 4px 12px; border-radius: 20px; pointer-events: none; }
+aside { padding: 20px; }
+.buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+button { font: inherit; font-weight: 650; border: 1px solid #516354; border-radius: 9px; background: #29382d; color: inherit; padding: 10px 4px; cursor: pointer; }
+#vr { background: #c7eea9; color: #142415; }
+button:disabled { opacity: .46; cursor: default; }
+button:focus-visible { outline: 2px solid #e4ffce; outline-offset: 3px; }
+#message { min-height: 3em; color: #d5e8ca; }
+dl { margin: 0; font-size: .85rem; }
+dl div { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px solid #37443a; }
+dt { color: #b6c5b9; }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+h2 { font-size: 1rem; margin: 22px 0 6px; }
+.hint { color: #b6c5b9; font-size: .85rem; }
+#preview { position: absolute; width: min(33%,240px); right: 14px; bottom: 14px; border: 1px solid #768877; border-radius: 10px; overflow: hidden; pointer-events: none; }
+#preview video, #preview canvas { display: block; width: 100%; transform: scaleX(-1); }
+#preview canvas { position: absolute; inset: 0; height: 100%; }
+@media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
+:root { background: #171b17; color: #f4ecdf; }
+header { margin-bottom: 24px; }
+h1 { margin: .22em 0 .12em; }
+h1 em { font-family: Georgia, serif; font-weight: 400; color: #e0c3a4; }
+header .intro { color: #ded5c7; font-size: 1rem; font-weight: 400; letter-spacing: 0; }
+.viewport, aside { border-color: #52493d; background: #24261f; }
+#vr { color: #2a2018; background: #dfb991; }
+summary { cursor: pointer; font-size: .92rem; }
+.notes dd { color: #e8cfb4; }
+
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/","@mediapipe/tasks-vision":"https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/vision_bundle.mjs"}}
+</script>
+</head>
+<body>
+<main>
+<header><p>ID 452 · SCENT / SIGNAL</p><h1><em>Inside the Scent</em></h1><p class="intro">Walk through the projection room. Some steps leave a trace. Others send a wave of colour across the room.</p></header>
+<div class="layout">
+<section class="viewport" aria-label="Abstract scent route">
+<div id="scene"></div><span class="scale" id="route-label">Sea Breeze</span>
+<div id="preview" hidden><video muted playsinline></video><canvas aria-label="Hand landmarks"></canvas></div>
+</section>
+<aside>
+<div class="buttons">
+<button id="vr" disabled>Enter VR</button>
+<button id="start" disabled>Start Camera</button>
+<button id="stop" disabled>Stop Camera</button>
+<button id="reset" disabled>Reset Position</button>
+</div>
+<p id="message" role="status">Loading the scene…</p>
+<details><summary>Tracking status</summary><dl id="debug"></dl></details>
+<h2>Hand gestures</h2>
+<dl class="guide"><div><dt>Thumb + index</dt><dd>Walk forward</dd></div><div><dt>Thumb + little finger</dt><dd>Turn right</dd></div><div><dt>Thumb + ring finger</dt><dd>Turn left</dd></div></dl>
+<p class="hint">Press W to walk and see the splash at your feet. Use A/D to turn and ↑/↓ to look. With the desktop camera, pinch thumb + middle finger and raise or lower your hand. In VR, reach out to touch a wall or lift your hand to send light upward. On desktop, press E to touch the wall you face, or R to send light upward.</p>
+</aside>
+</div>
+</main>
+<script type="module">
+try {
+const T = await import('three');
+const { Quaternion, Vector3 } = T;
+// Both adapters supply 3D points in the same anatomical order.
+const PRIORITY = ['right', 'left', 'walk'];
+const PRESS = 0.25;
+const RELEASE = 0.36;
+const TIE_MARGIN = 0.04;
+
+function pinchRatios({ wrist, indexBase, middleBase, pinkyBase, thumb, index, middle, ring, pinky }) {
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const palm = (distance(wrist, middleBase) + distance(indexBase, pinkyBase)) / 2;
+  if (!(palm > 0) || !Number.isFinite(palm)) return null;
+  const ratios = { walk: distance(thumb, index) / palm, look: distance(thumb, middle) / palm, right: distance(thumb, pinky) / palm, left: distance(thumb, ring) / palm };
+  return Object.values(ratios).every(Number.isFinite) ? ratios : null;
+}
+
+class GestureEngine {
+  held = new Map();
+  reset() { this.held.clear(); }
+
+  update(hands, desktopLook = false) {
+    const priority = desktopLook ? [...PRIORITY, 'look'] : PRIORITY;
+    const next = new Map();
+    for (const { id, points } of hands) {
+      const ratios = pinchRatios(points);
+      if (!ratios) continue;
+      const previous = this.held.get(id);
+      const closest = Math.min(...priority.filter(action => ratios[action] <= PRESS).map(action => ratios[action]));
+      const action = previous && ratios[previous] < RELEASE
+        ? previous
+        : priority.find(candidate => ratios[candidate] <= PRESS && ratios[candidate] <= closest + TIE_MARGIN);
+      next.set(id, action);
+    }
+    this.held = next;
+    for (const action of priority) {
+      const active = [...next].filter(([, gesture]) => gesture === action).map(([id]) => id);
+      if (active.length) return { action, active, tracked: [...next.keys()] };
+    }
+    return { action: null, active: [], tracked: [...next.keys()] };
+  }
+}
+
+const joints = {
+  wrist: 'wrist',
+  indexBase: 'index-finger-phalanx-proximal',
+  middleBase: 'middle-finger-phalanx-proximal',
+  pinkyBase: 'pinky-finger-phalanx-proximal',
+  thumb: 'thumb-tip', index: 'index-finger-tip', middle: 'middle-finger-tip', ring: 'ring-finger-tip', pinky: 'pinky-finger-tip',
+};
+// MCP joints correspond to MediaPipe landmarks 5, 9 and 17.
+
+function readXRHands(frame, space) {
+  if (!frame.getJointPose) return [];
+  const hands = [];
+  for (const input of frame.session.inputSources) {
+    if (!input.hand) continue;
+    const points = {};
+    for (const [key, name] of Object.entries(joints)) {
+      const joint = input.hand.get(name);
+      const pose = joint && frame.getJointPose(joint, space);
+      if (!pose) break;
+      points[key] = pose.transform.position;
+    }
+    if (Object.keys(points).length === Object.keys(joints).length) {
+      hands.push({ id: input.handedness === 'none' ? input : input.handedness, points });
+    }
+  }
+  return hands;
+}
+
+const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
+const LANDMARK_MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const indices = { wrist: 0, indexBase: 5, middleBase: 9, pinkyBase: 17, thumb: 4, index: 8, middle: 12, ring: 16, pinky: 20 };
+
+class DesktopHands {
+  stream = null;
+  landmarker = null;
+  starting = false;
+  generation = 0;
+  lastFrame = -1;
+  lastSample = -Infinity;
+  hands = [];
+
+  constructor(preview, onChange) {
+    this.preview = preview;
+    this.video = preview.querySelector('video');
+    this.canvas = preview.querySelector('canvas');
+    this.ctx = this.canvas.getContext('2d');
+    this.onChange = onChange;
+  }
+
+  async start() {
+    if (this.starting || this.stream) return;
+    const generation = ++this.generation;
+    this.starting = true;
+    this.onChange('Waiting for camera permission…');
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Webcam access requires HTTPS and a supported browser.');
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' }, audio: false });
+      if (generation !== this.generation) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      this.stream = stream;
+      for (const track of stream.getVideoTracks()) track.addEventListener('ended', () => {
+        if (this.stream === stream) this.stop('Camera disconnected.');
+      });
+      this.onChange('Loading hand tracking…');
+      const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
+      const files = await FilesetResolver.forVisionTasks(WASM);
+      if (generation !== this.generation) return;
+      const landmarker = await HandLandmarker.createFromOptions(files, {
+        baseOptions: { modelAssetPath: LANDMARK_MODEL }, runningMode: 'VIDEO', numHands: 2,
+      });
+      if (generation !== this.generation) { landmarker.close(); return; }
+      this.landmarker = landmarker;
+      this.video.srcObject = stream;
+      await this.video.play();
+      if (generation !== this.generation) return;
+      this.preview.hidden = false;
+      this.onChange('Camera active. Hold your hands where the camera can see them.');
+    } catch (error) {
+      if (generation === this.generation) this.stop(
+        error.name === 'NotAllowedError' ? 'Camera permission was denied. Allow access in your browser settings.' : 'Could not start the camera or hand tracking: ' + error.message,
+      );
+    } finally {
+      if (generation === this.generation) {
+        this.starting = false;
+        this.onChange();
+      }
+    }
+  }
+
+  stop(message) {
+    ++this.generation;
+    this.starting = false;
+    this.stream?.getTracks().forEach(track => track.stop());
+    this.stream = null;
+    this.video.srcObject = null;
+    this.landmarker?.close();
+    this.landmarker = null;
+    this.preview.hidden = true;
+    this.hands = [];
+    this.lastFrame = -1;
+    this.lastSample = -Infinity;
+    this.onChange(message);
+  }
+
+  sample(now) {
+    const video = this.video;
+    if (!this.landmarker || video.readyState < 2 || document.hidden
+      || !this.stream?.getVideoTracks().some(track => track.readyState === 'live' && !track.muted)) {
+      this.hands = [];
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      return [];
+    }
+    if (video.currentTime === this.lastFrame || now - this.lastSample < 50) {
+      if (now - this.lastSample <= 150) return this.hands;
+      this.hands = [];
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      return [];
+    }
+    this.lastFrame = video.currentTime;
+    this.lastSample = now;
+    try {
+      const result = this.landmarker.detectForVideo(video, now);
+      const labels = result.handedness.map(categories => categories[0]?.categoryName?.toLowerCase());
+      this.hands = result.worldLandmarks.map((landmarks, i) => ({
+        id: labels[i] && labels.indexOf(labels[i]) === labels.lastIndexOf(labels[i]) ? labels[i] : 'hand-' + i,
+        points: Object.fromEntries(Object.entries(indices).map(([key, index]) => [key, landmarks[index]])),
+        screenY: result.landmarks[i][indices.middle].y,
+      }));
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (this.canvas.width !== width || this.canvas.height !== height) {
+        this.canvas.width = width;
+        this.canvas.height = height;
+      }
+      this.ctx.clearRect(0, 0, width, height);
+      this.ctx.fillStyle = '#ceff9c';
+      for (const hand of result.landmarks) {
+        for (const point of hand) {
+          this.ctx.beginPath();
+          this.ctx.arc(point.x * width, point.y * height, 3, 0, 2 * Math.PI);
+          this.ctx.fill();
+        }
+      }
+      return this.hands;
+    } catch (error) {
+      this.stop('Hand tracking stopped: ' + error.message);
+      return [];
+    }
+  }
+}
+
+
+const EYE_HEIGHT = 1.60;
+const WALK_SPEED = 1.05;
+const TURN_SPEED = Math.PI / 5;
+const up = new Vector3(0, 1, 0);
+
+class Locomotion {
+  forward = new Vector3();
+  offset = new Vector3();
+  pivot = new Vector3();
+  orientation = new Quaternion();
+  turnTime = 0;
+  lastAction = null;
+
+  constructor(rig) { this.rig = rig; }
+
+  reset() {
+    this.rig.position.set(0, 0, 7.2);
+    this.rig.rotation.set(0, 0, 0);
+    this.lastAction = null;
+    this.turnTime = 0;
+  }
+
+  step(action, dt, headPosition, headRotation) {
+    if (action !== this.lastAction) this.turnTime = 0;
+    this.lastAction = action;
+    if (action === 'walk') {
+      this.forward.set(0, 0, -1).applyQuaternion(headRotation).applyQuaternion(this.rig.quaternion);
+      this.forward.y = 0;
+      if (this.forward.lengthSq() < 1e-5) return 0;
+      this.rig.position.addScaledVector(this.forward.normalize(), WALK_SPEED * dt);
+      this.rig.position.x = T.MathUtils.clamp(this.rig.position.x, -6.54, 6.54);
+      this.rig.position.z = T.MathUtils.clamp(this.rig.position.z, -13.54, 11.54);
+      return WALK_SPEED;
+    }
+    if (action !== 'left' && action !== 'right') return 0;
+    // Integrate the linear speed ramp over this frame.
+    const ramp = 0.22;
+    const integral = time => time < ramp ? time * time / (2 * ramp) : time - ramp / 2;
+    const angle = (action === 'left' ? 1 : -1) * TURN_SPEED
+      * (integral(this.turnTime + dt) - integral(this.turnTime));
+    this.turnTime += dt;
+    // Pivot about the current viewer position, even after physical room-scale steps.
+    this.offset.copy(headPosition).applyQuaternion(this.rig.quaternion);
+    this.pivot.copy(this.rig.position).add(this.offset);
+    this.orientation.setFromAxisAngle(up, angle);
+    this.rig.quaternion.premultiply(this.orientation);
+    this.offset.copy(headPosition).applyQuaternion(this.rig.quaternion);
+    this.rig.position.copy(this.pivot).sub(this.offset);
+    return dt ? angle / dt : 0;
+  }
+}
+
+class XRManager {
+  session = null;
+  space = null;
+  busy = false;
+  supported = false;
+
+  constructor(renderer, onChange, onStart, onEnd) {
+    this.renderer = renderer;
+    this.onChange = onChange;
+    this.onStart = onStart;
+    this.onEnd = onEnd;
+    renderer.xr.enabled = true;
+  }
+
+  async detect() {
+    try {
+      this.supported = await navigator.xr?.isSessionSupported('immersive-vr') ?? false;
+    } catch {
+      this.supported = false;
+    }
+    this.onChange();
+  }
+
+  async toggle() {
+    if (this.busy || !this.supported) return;
+    if (this.session) {
+      try { await this.session.end(); }
+      catch (error) { this.onChange('Could not exit VR: ' + error.message); }
+      return;
+    }
+    this.busy = true;
+    this.onChange('Starting VR…');
+    try {
+      const session = await navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['hand-tracking', 'local-floor'],
+      });
+      this.session = session;
+      session.addEventListener('end', () => {
+        this.session = null;
+        this.space = null;
+        this.onEnd();
+        this.onChange('Desktop mode is ready. Start the camera for hand tracking.');
+      }, { once: true });
+      this.onStart();
+      let type = 'local-floor';
+      let space;
+      try { space = await session.requestReferenceSpace(type); }
+      catch {
+        type = 'local';
+        space = await session.requestReferenceSpace(type);
+      }
+      if (this.session !== session) return;
+      this.space = space;
+      this.floor = type === 'local-floor';
+      this.renderer.xr.setReferenceSpaceType(type);
+      await this.renderer.xr.setSession(session);
+      if (this.session !== session) return;
+      this.space = this.renderer.xr.getReferenceSpace() ?? space;
+      this.onChange('VR active.');
+    } catch (error) {
+      if (this.session) await this.session.end().catch(() => {});
+      this.onChange('Could not start VR: ' + error.message);
+    } finally {
+      this.busy = false;
+      this.onChange();
+    }
+  }
+}
+
+
+function buildTrackedHands(parent, room) {
+  const names = [
+    ['wrist','thumb-metacarpal','thumb-phalanx-proximal','thumb-phalanx-distal','thumb-tip'],
+    ...['index','middle','ring','pinky'].map(finger => [
+      'wrist', finger+'-finger-metacarpal', finger+'-finger-phalanx-proximal',
+      finger+'-finger-phalanx-intermediate', finger+'-finger-phalanx-distal', finger+'-finger-tip'
+    ])
+  ];
+  const edges = names.flatMap(finger => finger.slice(1).map((joint,i) => [finger[i],joint]));
+  const allJoints = [...new Set(names.flat())];
+  const tips = names.map(finger => finger.at(-1));
+  const skin = new T.MeshStandardMaterial({ color: '#c5917f', roughness: .76 });
+  const sleeve = new T.MeshStandardMaterial({ color: '#283248', roughness: .89 });
+  const boneShape = new T.CylinderGeometry(1,1,1,8);
+  const jointShape = new T.SphereGeometry(1,10,7);
+  const upAxis = new Vector3(0,1,0);
+  const delta = new Vector3(), localTip = new Vector3(), worldTip = new Vector3();
+  const shoulder = new Vector3();
+  const hit = new Vector3();
+  let lastRaise = -10000;
+
+  function mesh(geometry, material, group) {
+    const object = new T.Mesh(geometry,material);
+    group.add(object);
+    return object;
+  }
+  const hands = ['left','right'].map((side,i) => {
+    const group = new T.Group();
+    const positions = new Map(allJoints.map(name => [name,new Vector3()]));
+    const nodes = allJoints.map(name => {
+      const node = mesh(jointShape,skin,group);
+      node.scale.setScalar(name === 'wrist' ? .026 : name.endsWith('-tip') ? .007 : .010);
+      return node;
+    });
+    const links = edges.map(() => mesh(boneShape,skin,group));
+    const forearm = mesh(boneShape,sleeve,group);
+    const palm = mesh(jointShape,skin,group);
+    group.visible = false;
+    parent.add(group);
+    return { side, sign:i === 0 ? -1 : 1, group, positions, nodes, links, forearm, palm, raised:false, lastTouch:-10000 };
+  });
+
+  function align(mesh,a,b,radius) {
+    delta.copy(b).sub(a);
+    const length = delta.length();
+    mesh.position.copy(a).add(b).multiplyScalar(.5);
+    mesh.scale.set(radius,Math.max(.001,length),radius);
+    if (length > .0001) mesh.quaternion.setFromUnitVectors(upAxis,delta.normalize());
+  }
+
+  function surfacePoint(world, target) {
+    let nearest = .17;
+    let found = false;
+    for (const [axis,value] of [['x',-7],['x',7],['z',-14],['z',12]]) {
+      const distance = Math.abs(world[axis]-value);
+      if (distance >= nearest || world.y < .16 || world.y > 4.52 ||
+        world.x < -7.2 || world.x > 7.2 || world.z < -14.2 || world.z > 12.2) continue;
+      nearest = distance;
+      target.copy(world);
+      target[axis] = value;
+      found = true;
+    }
+    return found;
+  }
+
+  return (now,frame,space,viewer,yaw,active) => {
+    for (const hand of hands) {
+      const source = active && frame?.getJointPose && space
+        ? Array.from(frame.session.inputSources).find(input => input.handedness === hand.side && input.hand) : null;
+      hand.group.visible = false;
+      if (!source) { hand.raised = false; continue; }
+      let complete = true;
+      for (const [name,point] of hand.positions) {
+        const joint = source.hand.get(name);
+        const pose = joint && frame.getJointPose(joint,space);
+        if (!pose) { complete = false; break; }
+        point.copy(pose.transform.position);
+      }
+      if (!complete) continue;
+      hand.group.visible = true;
+      const wrist = hand.positions.get('wrist');
+      const knuckle = hand.positions.get('middle-finger-phalanx-proximal');
+      hand.palm.position.copy(wrist).lerp(knuckle,.56);
+      hand.palm.scale.set(.032,.047,.014);
+      delta.copy(knuckle).sub(wrist).normalize();
+      hand.palm.quaternion.setFromUnitVectors(upAxis,delta);
+      hand.nodes.forEach((node,i) => node.position.copy(hand.positions.get(allJoints[i])));
+      hand.links.forEach((link,i) => {
+        const [a,b] = edges[i];
+        align(link,hand.positions.get(a),hand.positions.get(b),a === 'wrist' ? .012 : .0078);
+      });
+      shoulder.set(hand.sign*.25,-.39,.13).applyAxisAngle(upAxis,yaw).add(viewer);
+      localTip.copy(wrist).lerp(shoulder,.66);
+      localTip.y -= .135;
+      align(hand.forearm,localTip,wrist,.031);
+      parent.updateMatrixWorld();
+      if (now-hand.lastTouch > 125) {
+        for (const tip of tips) {
+          worldTip.copy(hand.positions.get(tip));
+          parent.localToWorld(worldTip);
+          if (!surfacePoint(worldTip,hit)) continue;
+          room.touch(now,hit,hand.sign);
+          hand.lastTouch = now;
+          break;
+        }
+      }
+      const raised = wrist.y > viewer.y - .075;
+      if (raised && !hand.raised && now-lastRaise > 1900) {
+        worldTip.copy(wrist);
+        parent.localToWorld(worldTip);
+        room.raise(now,worldTip);
+        lastRaise = now;
+      }
+      hand.raised = wrist.y > viewer.y - .225 && (raised || hand.raised);
+    }
+  };
+}
+
+function buildProjectionRoom(group) {
+  const contacts = Array.from({ length: 8 }, () => new T.Vector4(0, 0, -100, 0));
+  const time = { value: 0 };
+  const cue = { value: new T.Vector4(0, 0, -100, 0) };
+  const previousNote = { value: 3 };
+  const sweep = { value: 0 };
+  const touchMarks = Array.from({ length: 6 }, () => new T.Vector4(0, 0, 0, -100));
+  const touchSide = Array(6).fill(0);
+  const raisedHand = { value: new T.Vector4(0, 0, 0, -100) };
+  let touchIndex = 0;
+  let nextChangeAt = 3;
+  let transitionIndex = 0;
+  const notes = ['Cedar', 'Citrus', 'Peppermint', 'Sea Breeze'];
+  let steps = 0;
+  let carried = 0;
+  let lastX, lastZ;
+  const lamp = new T.ShaderMaterial({
+    uniforms: { uTime: time, uCue: cue, uPrevious: previousNote, uSteps: { value: contacts }, uSweep: sweep, uTouch: { value: touchMarks }, uTouchSide: { value: touchSide }, uRaise: raisedHand },
+    side: T.DoubleSide,
+    vertexShader: `
+      varying vec3 p;
+      varying vec3 normalWorld;
+      void main() {
+        p = (modelMatrix * vec4(position, 1.0)).xyz;
+        normalWorld = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime, uPrevious;
+      uniform vec4 uCue, uSteps[8], uTouch[6], uRaise;
+      uniform float uSweep, uTouchSide[6];
+      varying vec3 p, normalWorld;
+      float lineShape(float v, float edge) {
+        float aa = clamp(fwidth(v), .008, .26);
+        return 1.0 - smoothstep(edge - aa, edge + aa, abs(fract(v) - .5));
+      }
+      vec3 projection(float note, vec2 uv, float bend, float wake) {
+        vec2 q = uv + bend * vec2(.63, -.48);
+        if (note < .5) {
+          float grain = q.y * 5.5 + .65 * sin(q.x * 1.39 + .36 * sin(q.y * 2.0));
+          float threads = lineShape(grain, .13);
+          float canopy = .5 + .5 * cos(q.x * .7 - q.y * .26 + .5 * cos(q.y * .47));
+          return vec3(.035,.024,.083) + vec3(.68,.35,.16) * threads * (.34 + .56 * canopy)
+            + vec3(.68,.34,.12) * wake * .25;
+        }
+        if (note < 1.5) {
+          vec2 a = vec2(q.x + .34 * sin(q.y * .59 - uTime * .31), q.y);
+          vec2 cells = vec2(a.x+a.y, a.x-a.y) * 2.85;
+          vec2 tile = abs(fract(cells) - .5);
+          float diamonds = (1.0 - smoothstep(.33, .41, max(tile.x, tile.y))) * .7;
+          float cloud = pow(.5 + .5 * cos(a.x * .73 + sin(a.y * .48) * 1.35 + uTime * .42), 3.0);
+          return vec3(.087,.034,.048) + vec3(.95,.55,.15) * diamonds * (.27 + .73 * cloud)
+            + vec3(.74,.39,.10) * wake * .38;
+        }
+        if (note < 2.5) {
+          vec2 tile = fract(vec2(q.x * 2.72, q.y * 2.1 + .5 * mod(floor(q.x * 2.72),2.0))) * 2.0 - 1.0;
+          tile = vec2(tile.x + .48*tile.y, tile.y - .28*tile.x);
+          float blade = 1.0 - smoothstep(.015,.09,abs(tile.y) - .39 * (1.0 - tile.x*tile.x));
+          float veins = lineShape(tile.x * 3.4 - abs(tile.y) * 4.2,.08) + (1.0-smoothstep(.025,.095,abs(tile.y)));
+          float gust = pow(.5+.5*sin(q.y*.73+q.x*.72-uTime*1.02),4.);
+          return vec3(.016,.07,.075) + vec3(.19,.74,.51) * blade * (.35 + .19*veins + wake*.55)
+            + vec3(.12,.49,.39)*gust*.22;
+        }
+        float swell = .72 * sin(q.x*.61 + q.y*.31 - uTime*.8) + .29*sin(q.y*1.6-uTime*1.14);
+        float threads = lineShape(q.y*4.75 + swell + bend * 2.4,.13);
+        float breeze = pow(.5+.5*sin(q.y*.9+q.x*.37-uTime*1.22),5.);
+        return vec3(.025,.055,.48) + vec3(.13,.53,.94) * threads * (.52 + .3*breeze)
+          + vec3(.25,.83,1.) * wake * .54 + vec3(.10,.39,.53)*breeze*.33;
+      }
+      void main() {
+        float floorMask = step(.65, normalWorld.y);
+        float across = abs(normalWorld.x) > .6 ? p.y : p.x;
+        vec2 uv = vec2(across + p.y*.13, p.z + (1.0-floorMask)*p.y*.64);
+        if (abs(normalWorld.z) > .6) uv = vec2(p.x,p.y);
+        float bend = 0.0, wake = 0.0;
+        for (int i = 0; i < 8; i++) {
+          vec4 hit = uSteps[i];
+          float age = max(0.0, uTime - hit.z);
+          float distanceToStep = length(p - vec3(hit.x,0.0,hit.y));
+          float offset = distanceToStep - age * 5.8;
+          float envelope = exp(-abs(offset)*.72) * (1.0-smoothstep(1.5,3.5,age));
+          bend += envelope * sin(offset*7.5) * .54;
+          wake += envelope * (.32+.68*pow(.5+.5*cos(offset*12.0),3.));
+        }
+        float t = max(0.0,uTime-uCue.z);
+        float spatialDistance = length(p - vec3(uCue.x,.0,uCue.y));
+        float edge = t*4.15 - spatialDistance + .41*sin(p.x*1.81+p.z*1.22);
+        float spread = smoothstep(-.28,1.22,edge);
+        float blend = mix(smoothstep(0.0,.26,t),spread,uSweep);
+        vec3 a = projection(uPrevious,uv,bend,wake);
+        vec3 b = projection(uCue.w,uv,bend,wake);
+        vec3 color = mix(a,b,blend) * (1.0 + .13 * exp(-t * 3.0));
+        color += vec3(.25,.34,.52) * min(wake,.95) * .22;
+        float boundary = exp(-abs(edge)*3.15)*uSweep*smoothstep(0.0,.095,t);
+        color += vec3(.53,.64,1.0)*boundary*.43;
+        for (int i=0;i<6;i++) {
+          float touchAge = max(0.0,uTime-uTouch[i].w);
+          float r = length(p-uTouch[i].xyz);
+          float bloom = exp(-r*r*6.0) * exp(-touchAge*2.65);
+          float outflow = exp(-abs(r-touchAge*2.4)*6.0) * (1.0-smoothstep(.12,1.5,touchAge));
+          float pixels = exp(-dot(fract(uv*18.0)-.5,fract(uv*18.0)-.5)*8.5);
+          vec3 hue = mix(vec3(.98,.055,.35),vec3(.14,.57,1.),uTouchSide[i]);
+          color += hue*(bloom*(.25 + .69*pixels) + .33*outflow);
+          color += vec3(.7,.79,1.)*bloom*pixels*.30;
+        }
+        float raiseAge = max(0.0,uTime-uRaise.w);
+        float raiseWave = exp(-abs(length(p-uRaise.xyz)-raiseAge*3.1)*1.6)
+          * (1.0-smoothstep(.45,2.75,raiseAge));
+        color += vec3(.29,.37,.87) * raiseWave * (.22 + .48 * smoothstep(1.2,4.3,p.y));
+        gl_FragColor = vec4(color, 1.0);
+        #include <colorspace_fragment>
+      }
+    `
+  });
+
+  function panel(w, h, x, y, z, rx, ry) {
+    const mesh = new T.Mesh(new T.PlaneGeometry(w, h), lamp);
+    mesh.position.set(x, y, z);
+    mesh.rotation.set(rx, ry, 0);
+    group.add(mesh);
+  }
+  panel(14, 26, 0, 0, -1, -Math.PI / 2, 0);
+  panel(14, 26, 0, 4.55, -1, Math.PI / 2, 0);
+  panel(26, 4.55, -7, 2.275, -1, 0, Math.PI / 2);
+  panel(26, 4.55, 7, 2.275, -1, 0, -Math.PI / 2);
+  panel(14, 4.55, 0, 2.275, -14, 0, 0);
+  panel(14, 4.55, 0, 2.275, 12, 0, Math.PI);
+
+  const hip = new T.Group();
+  group.add(hip);
+  const pants = new T.MeshStandardMaterial({ color: '#252b3f', roughness: .84 });
+  const shoes = new T.MeshStandardMaterial({ color: '#e0d8c8', roughness: .69 });
+  const soles = new T.MeshStandardMaterial({ color: '#101725', roughness: 1 });
+  group.add(new T.HemisphereLight('#d2e2ff', '#746469', 2.25));
+
+  function limb(geometry, material, parent) {
+    const mesh = new T.Mesh(geometry, material);
+    parent.add(mesh);
+    return mesh;
+  }
+  const legs = [-1, 1].map(side => {
+    const stride = new T.Group();
+    stride.position.x = side * .123;
+    hip.add(stride);
+    const thigh = limb(new T.CylinderGeometry(.094,.070,.435,12), pants, stride);
+    const shin = limb(new T.CylinderGeometry(.066,.047,.385,12), pants, stride);
+    const knee = limb(new T.SphereGeometry(.067,12,8), pants, stride);
+    const foot = new T.Group();
+    stride.add(foot);
+    const shoe = limb(new T.SphereGeometry(1,16,10), shoes, foot);
+    shoe.scale.set(.075,.056,.159);
+    shoe.position.set(0,.082,-.065);
+    const sole = limb(new T.SphereGeometry(1,16,8), soles, foot);
+    sole.scale.set(.078,.024,.16);
+    sole.position.set(0,.036,-.067);
+    return { stride, thigh, shin, knee, foot };
+  });
+  const upper = new Vector3(), lower = new Vector3(), axis = new Vector3(0,1,0), direction = new Vector3();
+  function placeBone(mesh, a, b, baseLength) {
+    mesh.position.copy(a).add(b).multiplyScalar(.5);
+    direction.copy(a).sub(b);
+    mesh.scale.y = direction.length() / baseLength;
+    mesh.quaternion.setFromUnitVectors(axis, direction.normalize());
+  }
+
+  const printCanvas = document.createElement('canvas');
+  printCanvas.width = 96;
+  printCanvas.height = 176;
+  const ink = printCanvas.getContext('2d');
+  ink.fillStyle = '#e9fbff';
+  ink.beginPath();
+  ink.moveTo(24,142);
+  ink.bezierCurveTo(15,115,34,94,22,65);
+  ink.bezierCurveTo(8,21,35,8,57,10);
+  ink.bezierCurveTo(84,12,85,54,75,76);
+  ink.bezierCurveTo(66,94,74,115,67,142);
+  ink.bezierCurveTo(62,167,30,168,24,142);
+  ink.fill();
+  ink.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 7; i++) {
+    ink.fillRect(15, 29+i*17, 27, 4);
+    ink.fillRect(49, 35+i*17, 32, 4);
+  }
+  const printMap = new T.CanvasTexture(printCanvas);
+  printMap.colorSpace = T.SRGBColorSpace;
+  const printGeometry = new T.PlaneGeometry(.19,.34);
+  const prints = Array.from({ length: 8 }, (_, i) => {
+    const mesh = new T.Mesh(printGeometry,new T.MeshBasicMaterial({
+      map: printMap, color: '#ddf6ff', transparent: true, depthWrite: false, opacity: .94,
+      polygonOffset: true, polygonOffsetFactor: -1
+    }));
+    mesh.rotation.order = 'YXZ';
+    mesh.rotation.x = -Math.PI/2;
+    mesh.renderOrder = 2;
+    mesh.visible = false;
+    group.add(mesh);
+    return mesh;
+  });
+
+  const impactColors = ['#ffbb87', '#ffe180', '#98ffcc', '#76daff'].map(color => new T.Color(color));
+  const splashPerStep = 19;
+  const splash = new T.InstancedMesh(
+    new T.SphereGeometry(1, 8, 6),
+    new T.MeshPhysicalMaterial({ color: '#ffffff', roughness: .18, metalness: .08, clearcoat: 1, clearcoatRoughness: .09 }),
+    contacts.length * splashPerStep
+  );
+  splash.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  splash.frustumCulled = false;
+  splash.count = 0;
+  group.add(splash);
+  const glossLight = new T.DirectionalLight('#edfaff', 2.0);
+  glossLight.position.set(-2, 4, 3);
+  group.add(glossLight);
+  const bead = new T.Object3D();
+  const glint = new T.Color();
+  const white = new T.Color('#ffffff');
+  const rippleGeometry = new T.PlaneGeometry(1, 1);
+  const ripples = contacts.map(() => {
+    const material = new T.ShaderMaterial({
+      uniforms: { age: { value: 0 }, tint: { value: new T.Color() } },
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      vertexShader: `
+        varying vec2 local;
+        void main(){ local = (uv - .5) * 6.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }
+      `,
+      fragmentShader: `
+        varying vec2 local;
+        uniform float age;
+        uniform vec3 tint;
+        void main(){
+          float r = length(local);
+          float theta = atan(local.y, local.x);
+          float bump = .042*sin(8.0*theta+age*5.0)+.025*sin(15.0*theta-age*8.0);
+          float crest = r+bump-(.07+age*1.76);
+          float rings = exp(-pow(crest/.036,2.0)) + .53*exp(-pow((crest+.16)/.045,2.0))
+            + .30*exp(-pow((crest+.31)/.058,2.0));
+          float light = .55+.45*pow(.5+.5*cos(theta+1.1),3.0);
+          float alpha = clamp(rings,0.0,1.0)*light*(1.0-smoothstep(.53,1.62,age));
+          gl_FragColor = vec4(mix(tint,vec3(.86,.98,1.0),.46),alpha*.84);
+          #include <colorspace_fragment>
+        }
+      `
+    });
+    const ring = new T.Mesh(rippleGeometry, material);
+    ring.rotation.x = -Math.PI / 2;
+    ring.scale.set(6, 6, 1);
+    ring.visible = false;
+    ring.renderOrder = 1;
+    group.add(ring);
+    return ring;
+  });
+
+  function updateImpacts(seconds) {
+    let count = 0;
+    contacts.forEach((hit, i) => {
+      const age = seconds - hit.z;
+      const tint = impactColors[hit.w];
+      const ring = ripples[i];
+      ring.visible = age >= 0 && age < 1.62;
+      if (ring.visible) {
+        ring.position.set(hit.x, .004, hit.y);
+        ring.material.uniforms.age.value = age;
+        ring.material.uniforms.tint.value.copy(tint);
+      }
+      if (age < 0 || age > .77) return;
+      for (let j = 0; j < splashPerStep; j++) {
+        const a = j * 2.399 + i * .91;
+        const velocity = .46 + (j % 7) * .22;
+        const vy = 1.1 + (j % 6) * .46;
+        const y = .018 + vy * age - 4.9 * age * age;
+        if (y < .014) continue;
+        const reach = .06 + velocity * age;
+        bead.position.set(hit.x + Math.cos(a)*reach, y, hit.y + Math.sin(a)*reach);
+        const size = (.016 + (j % 4) * .0049) * (1 - age*.63);
+        bead.scale.set(size, size*(1.12 + .72*Math.abs(vy-9.8*age)), size);
+        bead.rotation.set(Math.sin(a)*.44, a, Math.cos(a)*.44);
+        bead.updateMatrix();
+        splash.setMatrixAt(count, bead.matrix);
+        splash.setColorAt(count++, glint.copy(tint).lerp(white, j % 5 === 0 ? .73 : .20));
+      }
+    });
+    splash.count = count;
+    if (count) {
+      splash.instanceMatrix.needsUpdate = true;
+      splash.instanceColor.needsUpdate = true;
+    }
+  }
+
+  function clear() {
+    carried = steps = 0;
+    lastX = lastZ = undefined;
+    cue.value.set(0,0,-100,3);
+    previousNote.value = 3;
+    sweep.value = 0;
+    nextChangeAt = 3;
+    transitionIndex = 0;
+    touchIndex = 0;
+    touchMarks.forEach(mark => mark.set(0,0,0,-100));
+    raisedHand.value.set(0,0,0,-100);
+    contacts.forEach(contact => contact.set(0,0,-100,0));
+    prints.forEach(print => { print.visible = false; });
+    ripples.forEach(ring => { ring.visible = false; });
+    splash.count = 0;
+  }
+
+  function update(ms, x, z, yaw) {
+    const seconds = ms*.001;
+    time.value = seconds;
+    const movement = lastX === undefined ? 0 : Math.hypot(x-lastX,z-lastZ);
+    if (movement < 1.7) carried += movement;
+    else carried = 0;
+    const cadence = steps ? .58 : .24;
+    const advance = Math.min(1, carried / cadence);
+    const bodyShift = Math.sin(Math.PI * advance);
+    const front = -.66;
+    hip.position.set(x,0,z);
+    hip.rotation.y = yaw;
+    legs.forEach(({ thigh, shin, knee, foot }, i) => {
+      const nextFoot = i === steps % 2;
+      const lift = nextFoot ? bodyShift * .19 : 0;
+      const shoeZ = nextFoot
+        ? T.MathUtils.lerp(-.08, front, T.MathUtils.smoothstep(advance, 0, 1))
+        : T.MathUtils.lerp(front, -.08, advance);
+      foot.position.set(0,lift,shoeZ);
+      upper.set(0,.89,.055);
+      knee.position.set(0,.475 + lift*.4,-.16 + (shoeZ+.21)*.48);
+      lower.set(0,lift+.10,shoeZ+.035);
+      placeBone(thigh,upper,knee.position,.435);
+      placeBone(shin,knee.position,lower,.385);
+    });
+    if (carried >= cadence) {
+      const entry = steps % contacts.length;
+      const side = steps % 2 ? .123 : -.123;
+      const forward = front - .064;
+      const px = x + Math.cos(yaw)*side + Math.sin(yaw)*forward;
+      const pz = z - Math.sin(yaw)*side + Math.cos(yaw)*forward;
+      const settled = seconds-cue.value.z > (sweep.value ? 7.5 : .36);
+      if (settled && steps+1 >= nextChangeAt) {
+        previousNote.value = cue.value.w;
+        sweep.value = transitionIndex % 3 === 1 ? 0 : 1;
+        cue.value.set(px,pz,seconds,(cue.value.w+1)%notes.length);
+        transitionIndex++;
+        nextChangeAt = steps + 5;
+      }
+      contacts[entry].set(px,pz,seconds,cue.value.w);
+      const mark = prints[entry];
+      mark.position.set(px,.011,pz);
+      mark.rotation.y = yaw;
+      mark.scale.x = steps % 2 ? -1 : 1;
+      mark.visible = true;
+      carried = 0;
+      steps++;
+    }
+    prints.forEach((print,i) => {
+      const age = seconds-contacts[i].z;
+      if (!print.visible) return;
+      print.material.opacity = .98*(1-T.MathUtils.smoothstep(age,2.6,7.1));
+      if (age >= 7.1) print.visible = false;
+    });
+    updateImpacts(seconds);
+    lastX=x;
+    lastZ=z;
+    return notes[cue.value.w];
+  }
+
+  function touch(now, point, side) {
+    touchMarks[touchIndex].set(point.x,point.y,point.z,now*.001);
+    touchSide[touchIndex] = side > 0 ? 1 : 0;
+    touchIndex = (touchIndex+1)%touchMarks.length;
+  }
+
+  function raise(now, point) {
+    raisedHand.value.set(point.x,point.y,point.z,now*.001);
+  }
+
+  return { clear, update, touch, raise };
+}
+
+const $ = selector => document.querySelector(selector);
+const viewport = $('#scene');
+const message = $('#message');
+const [vr, start, stop, reset] = ['#vr', '#start', '#stop', '#reset'].map($);
+const labels = { walk: 'Walk forward', right: 'Turn right', left: 'Turn left', look: 'Look vertically' };
+const handName = id => ({ left: 'Left', right: 'Right' })[id] ?? 'Hand';
+const renderer = new T.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+let renderScale = 1;
+let slowWindows = 0;
+let fastWindows = 0;
+renderer.setPixelRatio(renderScale);
+renderer.xr.setFramebufferScaleFactor(.82);
+viewport.append(renderer.domElement);
+const scene = new T.Scene();
+scene.background = new T.Color('#111b27');
+scene.fog = new T.FogExp2('#111b27', .034);
+
+const rig = new T.Group();
+const camera = new T.PerspectiveCamera(65, 1, 0.035, 100);
+rig.add(camera);
+scene.add(rig);
+const locomotion = new Locomotion(rig);
+const engine = new GestureEngine();
+const head = new T.Vector3();
+const rotation = new T.Quaternion();
+const desktopView = new T.Euler(0, 0, 0, 'YXZ');
+const targetView = new T.Quaternion();
+let fallbackHeight = null;
+let previousTime;
+let vrStarted = 0;
+let lastXRHint;
+
+function resetView() {
+  engine.reset();
+  locomotion.reset();
+  fallbackHeight = null;
+  desktopView.set(-.82, 0, 0);
+  camera.position.set(0, EYE_HEIGHT, 0);
+  camera.quaternion.setFromEuler(desktopView);
+  camera.fov = 65;
+  camera.updateProjectionMatrix();
+  previousTime = undefined;
+  responsiveSpace.clear();
+  bodyYaw = 0;
+  handLookOrigin = null;
+}
+
+const projectionRoom = new T.Group();
+scene.add(projectionRoom);
+const responsiveSpace = buildProjectionRoom(projectionRoom);
+const updateHands = buildTrackedHands(rig,responsiveSpace);
+const visitorPosition = new Vector3();
+const facing = new Vector3();
+const desktopHit = new Vector3();
+const aim = new T.Ray();
+const boundaries = new T.Box3(new Vector3(-7,0,-14),new Vector3(7,4.55,12));
+let bodyYaw = 0;
+let handLookOrigin = null;
+resetView();
+function sign(text, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const texture = new T.CanvasTexture(canvas);
+  texture.colorSpace = T.SRGBColorSpace;
+  const mesh = new T.Mesh(new T.PlaneGeometry(width, height), new T.MeshBasicMaterial({ map: texture, transparent: true }));
+  function update(value) {
+    ctx.clearRect(0, 0, 512, 128);
+    ctx.fillStyle = '#18251e';
+    ctx.beginPath();
+    ctx.roundRect(0, 0, 512, 128, 20);
+    ctx.fill();
+    ctx.fillStyle = '#dff5cd';
+    ctx.font = '600 48px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(value, 256, 64, 476);
+    texture.needsUpdate = true;
+  }
+  update(text);
+  return { mesh, update };
+}
+
+const hud = sign('Waiting for hands', .31, .078);
+hud.mesh.visible = false;
+hud.mesh.material.depthTest = false;
+hud.mesh.renderOrder = 10;
+rig.add(hud.mesh);
+const hudOffset = new T.Vector3();
+let lastHud = '';
+function drawHUD(text) {
+  if (text !== lastHud) {
+    hud.update(text);
+    lastHud = text;
+  }
+  hud.mesh.visible = true;
+  hudOffset.set(0, -.38, -1.05).applyQuaternion(rotation);
+  hud.mesh.position.copy(head).add(hudOffset);
+  hud.mesh.quaternion.copy(rotation);
+}
+
+const rows = ['XR session', 'Hand tracking', 'Active hand', 'Active pinch', 'Walk speed', 'Turn speed', 'Projection', 'FPS'].map(label => {
+  const row = document.createElement('div');
+  const dt = document.createElement('dt');
+  const dd = document.createElement('dd');
+  dt.textContent = label;
+  row.append(dt, dd);
+  $('#debug').append(row);
+  return dd;
+});
+let debugTime = -Infinity;
+let frameCount = 0;
+let fpsFrom;
+let fps = 0;
+
+const desktop = new DesktopHands($('#preview'), updateUI);
+const xr = new XRManager(renderer, updateUI, () => {
+  desktop.stop();
+  resetView();
+  vrStarted = performance.now();
+  lastXRHint = undefined;
+}, () => {
+  hud.mesh.visible = false;
+  resetView();
+  requestAnimationFrame(resize);
+});
+
+function updateUI(text) {
+  if (text) message.textContent = text;
+  vr.disabled = xr.busy || !xr.supported;
+  vr.textContent = xr.session ? 'Exit VR' : 'Enter VR';
+  const desktopMode = !xr.session && !xr.busy;
+  start.disabled = !desktopMode || desktop.starting || !!desktop.stream;
+  stop.disabled = !desktopMode || !(desktop.starting || desktop.stream);
+  reset.disabled = xr.busy;
+}
+
+vr.addEventListener('click', () => void xr.toggle());
+start.addEventListener('click', () => void desktop.start());
+stop.addEventListener('click', () => {
+  desktop.stop('Camera off.');
+  engine.reset();
+});
+reset.addEventListener('click', resetView);
+
+let pointer = null;
+viewport.addEventListener('pointerdown', event => {
+  if (xr.session || pointer !== null || event.button !== 0) return;
+  pointer = event.pointerId;
+  viewport.setPointerCapture(pointer);
+});
+viewport.addEventListener('lostpointercapture', event => {
+  if (event.pointerId === pointer) pointer = null;
+});
+viewport.addEventListener('pointermove', event => {
+  if (event.pointerId !== pointer || xr.session) return;
+  desktopView.y -= event.movementX * .004;
+  desktopView.x = T.MathUtils.clamp(desktopView.x - event.movementY * .004, -1.48, 1.48);
+});
+
+function resize() {
+  if (renderer.xr.isPresenting) return;
+  const { clientWidth: width, clientHeight: height } = viewport;
+  if (!width || !height) return;
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height, false);
+}
+const observer = new ResizeObserver(resize);
+observer.observe(viewport);
+resize();
+updateUI('Desktop mode is ready. Start the camera for hand tracking.');
+void xr.detect().then(() => {
+  if (!xr.supported && !desktop.starting && !desktop.stream) updateUI('Immersive VR is unavailable in this browser. You can explore on desktop.');
+});
+
+const controls = new Map([['KeyW','walk'],['ArrowUp','lookUp'],['ArrowDown','lookDown'],['KeyA','left'],['ArrowLeft','left'],['KeyD','right'],['ArrowRight','right']]);
+const keys = new Set();
+let desktopTouch = false, desktopRaise = false;
+window.addEventListener('keydown', event => {
+  if (xr.session || event.target.closest?.('input, textarea, select, button, [contenteditable=true]')) return;
+  if (!event.repeat && event.code === 'KeyE') desktopTouch = true;
+  if (!event.repeat && event.code === 'KeyR') desktopRaise = true;
+  if (!controls.has(event.code)) return;
+  event.preventDefault();
+  keys.add(event.code);
+});
+window.addEventListener('keyup', event => keys.delete(event.code));
+window.addEventListener('blur', () => keys.clear());
+document.addEventListener('visibilitychange', () => keys.clear());
+
+renderer.setAnimationLoop((now, frame) => {
+  const dt = previousTime === undefined ? 0 : Math.min(Math.max((now - previousTime) / 1000, 0), .085);
+  previousTime = now;
+  let hands = [];
+  let pose = null;
+  let status = 'Camera off';
+  if (xr.session) {
+    const canTrack = frame && xr.space && xr.session.visibilityState === 'visible';
+    pose = canTrack ? frame.getViewerPose(xr.space) : null;
+    if (pose) {
+      head.copy(pose.transform.position);
+      rotation.copy(pose.transform.orientation);
+      if (!xr.floor && fallbackHeight === null) {
+        fallbackHeight = EYE_HEIGHT - head.y;
+        rig.position.y = fallbackHeight;
+      }
+      hands = readXRHands(frame, xr.space);
+    }
+    const handEnabled = Boolean(globalThis.XRFrame?.prototype.getJointPose ?? frame?.getJointPose) && (xr.session.enabledFeatures?.includes('hand-tracking') ?? true);
+    if (!handEnabled) status = 'Hand tracking unavailable';
+    else if (!pose) status = 'Waiting for head tracking';
+    else if (hands.length) status = hands.length === 1 ? '1 hand tracked' : '2 hands tracked';
+    else if (performance.now() - vrStarted > 3000) status = 'Enable Quest hand tracking';
+    else status = 'Waiting for hands';
+    if (status !== lastXRHint) {
+      lastXRHint = status;
+      updateUI(status === 'Enable Quest hand tracking' ? 'No hands detected. Enable hand tracking in Quest settings and put down the controllers.' : status);
+    }
+  } else {
+    const look = Number(keys.has('ArrowUp')) - Number(keys.has('ArrowDown'));
+    desktopView.x = T.MathUtils.clamp(desktopView.x + look * dt * 1.42, -1.52, 1.52);
+    targetView.setFromEuler(desktopView);
+    camera.quaternion.slerp(targetView, 1 - Math.exp(-24 * dt));
+    head.copy(camera.position);
+    rotation.copy(camera.quaternion);
+    if (!xr.busy) hands = desktop.sample(now);
+    status = hands.length ? hands.length === 1 ? '1 hand tracked' : '2 hands tracked' : desktop.starting ? 'Starting camera' : desktop.stream ? 'Waiting for hands' : 'Camera off';
+  }
+
+  const gesture = engine.update(hands, !xr.session);
+  const lookHand = gesture.action === 'look' ? hands.find(hand => hand.id === gesture.active[0]) : null;
+  if (lookHand && Number.isFinite(lookHand.screenY)) {
+    handLookOrigin ??= { id: lookHand.id, y: lookHand.screenY };
+    if (handLookOrigin.id !== lookHand.id) handLookOrigin = { id: lookHand.id, y: lookHand.screenY };
+    const offset = handLookOrigin.y - lookHand.screenY;
+    const rate = Math.sign(offset) * Math.max(0, Math.abs(offset) - .025) * 9.0;
+    desktopView.x = T.MathUtils.clamp(desktopView.x + rate * dt, -1.52, 1.52);
+  } else {
+    handLookOrigin = null;
+  }
+  const keyboard = xr.session || xr.busy || document.hidden ? null : [...keys].map(key => controls.get(key)).find(value => value !== 'lookUp' && value !== 'lookDown');
+  const action = gesture.action === 'look' ? keyboard : gesture.action ?? keyboard;
+  const speed = locomotion.step(action, dt, head, rotation);
+  visitorPosition.copy(head).applyQuaternion(rig.quaternion).add(rig.position);
+  facing.set(0, 0, -1).applyQuaternion(rotation).applyQuaternion(rig.quaternion);
+  if (facing.x * facing.x + facing.z * facing.z > .012) bodyYaw = Math.atan2(-facing.x, -facing.z);
+  updateHands(now,frame,xr.space,head,bodyYaw-rig.rotation.y,Boolean(pose));
+  if (!xr.session && desktopTouch) {
+    aim.origin.copy(visitorPosition);
+    aim.direction.set(facing.x,.06,facing.z).normalize();
+    if (aim.intersectBox(boundaries,desktopHit)) responsiveSpace.touch(now,desktopHit,1);
+    desktopTouch = false;
+  }
+  if (!xr.session && desktopRaise) {
+    desktopHit.copy(visitorPosition);
+    desktopHit.y += .23;
+    responsiveSpace.raise(now,desktopHit);
+    desktopRaise = false;
+  }
+  const phase = responsiveSpace.update(now, visitorPosition.x, visitorPosition.z, bodyYaw);
+  const badge = $('#route-label');
+  if (badge.textContent !== phase) badge.textContent = phase;
+  if (pose) drawHUD(labels[gesture.action] ?? (hands.length ? 'Ready' : status));
+  else hud.mesh.visible = false;
+
+  fpsFrom ??= now;
+  frameCount++;
+  if (now - fpsFrom >= 500) {
+    fps = 1000 * frameCount / (now - fpsFrom);
+    fpsFrom = now;
+    frameCount = 0;
+    if (!xr.session && !xr.busy && !document.hidden) {
+      slowWindows = fps < 44 ? slowWindows + 1 : 0;
+      fastWindows = fps >= 57 ? fastWindows + 1 : 0;
+      const nextScale = slowWindows >= 2 ? Math.max(.65, renderScale - .15)
+        : fastWindows >= 8 ? Math.min(1, renderScale + .05) : renderScale;
+      if (nextScale !== renderScale) {
+        renderScale = nextScale;
+        renderer.setPixelRatio(renderScale);
+        slowWindows = fastWindows = 0;
+      }
+    }
+  }
+  if (now - debugTime >= 120) {
+    debugTime = now;
+    const values = [
+      xr.busy ? 'Switching modes' : xr.session ? (xr.floor ? 'local-floor' : 'local') : 'Desktop',
+      status, gesture.active.map(handName).join(' + ') || '—', labels[gesture.action] || '—',
+      (action === 'walk' ? speed : 0).toFixed(2) + ' m/s',
+      (action === 'right' || action === 'left' ? Math.abs(speed) * 180 / Math.PI : 0).toFixed(1) + ' °/s',
+      phase, fps ? fps.toFixed(0) : '—',
+    ];
+    rows.forEach((row, i) => { row.textContent = values[i]; });
+  }
+  renderer.render(scene, camera);
+});
+
+window.addEventListener('pagehide', event => {
+  desktop.stop();
+  if (xr.session) void xr.session.end().catch(() => {});
+  if (event.persisted) return;
+  renderer.setAnimationLoop(null);
+  observer.disconnect();
+  const resources = new Set();
+  scene.traverse(object => {
+    if (object.geometry) resources.add(object.geometry);
+    for (const material of [object.material].flat().filter(Boolean)) {
+      resources.add(material);
+      for (const value of Object.values(material)) if (value?.isTexture) resources.add(value);
+    }
+  });
+  resources.forEach(resource => resource.dispose());
+  renderer.dispose();
+});
+
+} catch (error) {
+ document.querySelector('#message').textContent = 'The 3D scene could not load. Check your internet connection and WebGL 2 support.';
+ console.error(error);
+}
+</script>
+</body>
+</html>
