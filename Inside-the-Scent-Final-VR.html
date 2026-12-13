@@ -767,6 +767,7 @@ function buildProjectionRoom(group) {
           color=mix(color,uLight,clamp(sparkle*.9,0.,1.));
           gl_FragColor=vec4(color,clamp(alpha*life+sparkle*.92,0.,.91));
           #include <colorspace_fragment>
+        }
       `
     });
     const mesh=new T.Mesh(detailGeometry,mat);
